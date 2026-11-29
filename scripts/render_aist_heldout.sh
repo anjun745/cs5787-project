@@ -17,4 +17,4 @@ iteration="${1:-5000}"
 if [[ $# -gt 0 ]]; then
     shift
 fi
-python test.py configs/aist_quick.yml "${iteration}" "$@"
+python test.py "${CONFIG:-configs/aist_quick.yml}" "${iteration}" "$@"

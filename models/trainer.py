@@ -145,6 +145,16 @@ class Trainer:
             "bg_color": bg_color_cuda
         }
 
+    def render_view(self, frame, bg_color):
+        """Renders the RGB image only, e.g. for an unseen CoR-GS pseudo view.
+
+        The learnable blur and pixel bias model artefacts of real cameras, so
+        they are not applied here.
+        """
+        garment_pkg = self.model(frame)
+        garment_pkg["sh_degree"] = self.active_sh_degree
+        return render(frame, garment_pkg, bg_color=bg_color, solid_bg=not self.use_background)["render"]
+
     def get_optical_flow(self, image1, image2, scale_image=2):
         return self.model.flow_network(image1, image2, scale_image)
 
@@ -217,9 +227,10 @@ class Trainer:
             new_state = {}
             for key, value in old_state.items():
                 if th.is_tensor(value) and value.shape == old_parameter.shape:
-                    extra_shape = (new_parameter.shape[0] - old_parameter.shape[0],) + value.shape[1:]
-                    extra = th.zeros(extra_shape, dtype=value.dtype, device=value.device)
-                    new_state[key] = th.cat([value, extra], dim=0)
+                    resized = th.zeros_like(new_parameter, dtype=value.dtype, device=value.device)
+                    count = min(value.shape[0], resized.shape[0])
+                    resized[:count] = value[:count]
+                    new_state[key] = resized
                 else:
                     new_state[key] = value
             self.optimizer.state[new_parameter] = new_state
@@ -230,6 +241,8 @@ class Trainer:
             logger.debug("Expanded parameter was not present in optimizer groups")
 
     def maybe_unpool(self, iteration):
+        if self.is_eval:
+            return
         fsgs_config = self.config.train.get("fsgs", {})
         if not bool(fsgs_config.get("enabled", False)):
             return
@@ -256,12 +269,15 @@ class Trainer:
 
     def step(self, loss, iteration):
         loss.backward()
+        self.apply_gradients(iteration)
+
+    def apply_gradients(self, iteration):
+        """Optimizer update after backward. CoR-GS backpropagates one joint loss, then updates every field."""
         th.nn.utils.clip_grad_norm_(self.model.parameters(), 2.5, foreach=True)
         self.optimizer.step()
         self.scheduler.step()
         self.optimizer.zero_grad()
         self.oneupSHdegree(iteration)
-        self.maybe_unpool(iteration)
 
     def save(self, iteration=-1, name=None):
         if (iteration % self.config.train.checkpoint_n_steps != 0) and name is None:

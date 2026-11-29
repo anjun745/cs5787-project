@@ -18,8 +18,8 @@ from utils.gaussian_unpooling import select_unpool_pairs
 def unpool_gaussians(model, fsgs_config):
     """Add Gaussians in locally sparse regions of the canonical cage.
 
-    This first implementation is intentionally restricted to pairs in
-    the same tetrahedron, which makes barycentric interpolation valid.
+    Midpoints are embedded in a containing parent tetrahedron, with a
+    projected fallback when neither parent tetrahedron contains the midpoint.
     It implements proximity-guided unpooling; pseudo-view/depth guidance
     are separate FSGS components and are not implemented here.
     """
@@ -35,8 +35,9 @@ def unpool_gaussians(model, fsgs_config):
     tetra_vertices = geometry.canonical_tetras[tetra_ids]
     canonical_positions = th.einsum("nij,ni->nj", tetra_vertices, barys)
 
+    active_ids = th.nonzero(model.active_mask, as_tuple=False).squeeze(1)
     selection = select_unpool_pairs(
-        canonical_positions=canonical_positions.detach(),
+        canonical_positions=canonical_positions[active_ids].detach(),
         knn_k=int(fsgs_config.get("knn_k", 4)),
         proximity_percentile=float(fsgs_config.get("proximity_percentile", 90.0)),
         max_new_gaussians=int(fsgs_config.get("max_new_gaussians", 250)),
@@ -45,7 +46,7 @@ def unpool_gaussians(model, fsgs_config):
     if pairs.numel() == 0:
         return []
 
-    parent_a, parent_b = pairs[:, 0], pairs[:, 1]
+    parent_a, parent_b = active_ids[pairs].unbind(dim=1)
     midpoint_positions = 0.5 * (
         canonical_positions[parent_a] + canonical_positions[parent_b]
     )
@@ -143,6 +144,12 @@ def unpool_gaussians(model, fsgs_config):
     new_canonical_tetras = geometry.canonical_tetras[new_tetra_ids]
     new_gradient = th.linalg.inv(geometry.cage.gradient(new_canonical_tetras))
     geometry.canonical_gradient = th.cat([geometry.canonical_gradient, new_gradient], dim=0)
+
+    model.active_mask = th.cat([
+        model.active_mask,
+        th.ones(pairs.shape[0], dtype=th.bool, device=model.active_mask.device),
+    ])
+    model._refresh_active()
 
     logger.info(
         f"[FSGS] Added {pairs.shape[0]} Gaussians to {model.name}; "

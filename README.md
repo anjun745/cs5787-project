@@ -190,7 +190,7 @@ cage tetrahedron and represented with barycentric coordinates. If neither
 parent tetrahedron contains the midpoint, the implementation falls back to
 the nearest tetrahedron and projects the barycentric weights onto its simplex.
 
-Enable or disable the experiment in `configs/aist_quick.yml`:
+Unpooling defaults to disabled in `configs/aist_quick.yml`. Use `configs/aist_quick_fsgs.yml` for an FSGS-only run, or enable it explicitly:
 
 ```yaml
 train:
@@ -205,8 +205,7 @@ train:
 
 This is an **FSGS-inspired adaptation of its unpooling component**, not a full
 reproduction of FSGS. Pseudo-view generation and monocular-depth guidance are
-not included in this patch. The depth component should be coordinated with
-the separate DNGaussian implementation in the project team.
+provided by this module. The shared training loop can also enable CoR-GS pseudo-view agreement and DNGaussian depth supervision.
 
 The Gaussian count changes at the configured iterations. The trainer updates
 the optimizer parameter references and Adam state, and checkpoint loading
@@ -227,6 +226,92 @@ the script evaluates the latest checkpoint:
 ```bash
 python evaluate.py configs/aist_quick.yml
 ```
+
+## 8. CoR-GS co-regularization (optional)
+
+[CoR-GS](https://arxiv.org/abs/2405.12110) (Zhang et al., ECCV 2024) is a
+sparse-view regularizer. It trains two Gaussian fields side by side on the
+same views and suppresses the places where they disagree, on the assumption
+that disagreement marks an inaccurate reconstruction. Nine AIST++ cameras are a
+sparse rig, so the same idea applies to the avatar:
+
+- **Co-pruning (point disagreement).** Every 500 iterations, both fields are
+  posed on the current training frame. A Gaussian whose nearest Gaussian in the
+  other field is farther than `tau` is pruned.
+- **Pseudo-view co-regularization (rendering disagreement).** Each iteration
+  samples an unseen camera between a training camera and one of its two nearest
+  neighbours. Both fields render it, and the renders are pulled together with
+  `(1 - 0.2) * L1 + 0.2 * D-SSIM`, weighted 1:1 with the colour loss.
+
+Train and evaluate with the CoR-GS configuration:
+
+```bash
+CONFIG=configs/aist_quick_corgs.yml ./scripts/train_aist_quick.sh
+CONFIG=configs/aist_quick_corgs.yml ./scripts/render_aist_heldout.sh 5000
+```
+
+Runs go to `experiments/aist_quick_corgs/`, so they never overwrite the
+baseline. Field 0 is saved in the usual `checkpoints/` folder and is the field
+that `test.py` evaluates; as in the paper, one field is kept for inference.
+Field 1 is saved in `cor_field1/checkpoints/`. Each iteration runs two fields
+plus two pseudo-view renders, so training takes roughly 2-2.5x as long.
+
+Adaptations to D3GA (all settings are in the `cor_gs` block of the config):
+
+| Paper (static 3DGS) | Here (D3GA avatar) | Why |
+| --- | --- | --- |
+| Distance between Gaussian centres in the scene | Distance between posed centres on the current training frame | Gaussians move with the body; both fields are compared in the same pose. |
+| Pruned Gaussians are deleted | A persistent `active_mask` buffer removes them from rendering and gradients | Masking preserves existing parameter rows; optional FSGS expansion appends active rows. |
+| `tau = 5` in scene units | `tau = 5` times the median Gaussian spacing | Units differ between datasets (AIST++ in metres, Goliath in mm). |
+| No cap on pruning | `max_ratio: 0.05` per event | Avoids removing too much geometry in one event; at least one Gaussian per garment survives. |
+| `P' = (t + eps, q)` | Camera position and rotation interpolated between a camera and a neighbour, plus noise of 5% of the baseline | Keeps the dancer in frame on a ring rig. Set `interpolate: false` for the paper's literal form. |
+| `L_color + 1.0 * R_pcolor` | `1.0 * rgb_weight * R_pcolor`, ramped in from iteration 500 to 1000 | D3GA scales its colour loss by `rgb_weight = 10`, so the pseudo-view weight is scaled to match. |
+
+The implementation is in `models/cor_gs.py`; masking is in
+`models/cage_net.py`. Older checkpoints load as "all Gaussians active".
+
+## 9. Combining the features
+
+All configurations use the same `train.py`. `train.depth_weight` enables
+DNGaussian supervision, `train.fsgs.enabled` enables unpooling, and
+`cor_gs.enabled` enables two-field co-regularization.
+
+| Configuration | Depth | FSGS | CoR-GS |
+| --- | --- | --- | --- |
+| `configs/aist_quick.yml` | Yes | No | No |
+| `configs/aist_quick_fsgs.yml` | No | Yes | No |
+| `configs/aist_quick_corgs.yml` | No | No | Yes |
+| `configs/aist_quick_combined.yml` | Yes | Yes | Yes |
+
+The existing depth configuration retains its original settings and output
+location. The FSGS and combined configurations use its three training cameras;
+the original CoR-GS configuration keeps its own camera split. Align camera
+settings before comparing experiments. Each configuration has a distinct run
+folder. The combined run needs the same cached depth priors as the depth run.
+
+```bash
+CONFIG=configs/aist_quick_combined.yml ./scripts/train_aist_quick.sh
+CONFIG=configs/aist_quick_combined.yml ./scripts/render_aist_heldout.sh 5000
+# Overrides still work; use a fresh output tag for each experiment.
+CONFIG=configs/aist_quick_combined.yml ./scripts/train_aist_quick.sh train.depth_weight=0 train.tag=combined_no_depth
+```
+
+Both fields receive the same training-view losses, including depth when enabled.
+After the joint backward pass, each optimizer updates, CoR-GS prunes, then FSGS
+expands using surviving parents. New Gaussians extend the active mask and Adam
+state. Checkpoints are saved after these operations; field checkpoints must have
+matching iteration numbers to resume together. Historical expanded FSGS
+checkpoints without masks load with every Gaussian active.
+
+Focused asset-free checks:
+
+```bash
+python scripts/check_feature_integration.py
+```
+
+These exercise real pruning, unpooling, Adam updates, and state restoration on
+small CPU fixtures. A full training/render smoke run still requires the licensed
+assets, prepared images, depth cache, and compiled CUDA extensions.
 
 ## What to commit
 
