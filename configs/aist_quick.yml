@@ -48,6 +48,15 @@ train:
   enable_vgg_from: -1
   iterations: 5000
 
+  # Optional proximity-guided Gaussian unpooling.
+  fsgs:
+    enabled: false
+    start_iteration: 1000
+    interval: 1000
+    knn_k: 4
+    proximity_percentile: 90.0
+    max_new_gaussians: 250
+
   optimizer:
     class_name: torch.optim.Adam
   lr_scheduler:
