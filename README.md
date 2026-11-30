@@ -313,6 +313,56 @@ These exercise real pruning, unpooling, Adam updates, and state restoration on
 small CPU fixtures. A full training/render smoke run still requires the licensed
 assets, prepared images, depth cache, and compiled CUDA extensions.
 
+## 10. AIST++ camera-count experiments
+
+The experiment runner compares plain D3GA, depth only, FSGS unpooling only,
+CoR-GS only, and their combination at 3 and 6 training cameras. Both settings
+use the same 100 training poses and the same 60 evaluation images: 20 held-out
+poses at cameras `c02`, `c05`, and `c08`. The training cameras are
+`[c01, c04, c07]` and `[c01, c03, c04, c06, c07, c09]`, respectively.
+The evaluation therefore measures unseen views on unseen poses.
+
+All ten runs use seed 17, 5,000 optimizer steps, 5,000 initial Gaussians,
+and the same learning-rate milestones at 3,000 and 4,500 steps. This is an
+equal-step comparison; the six-camera setting has fewer passes over its larger
+training set. Training shuffles all pose/camera pairs without the legacy pose
+warmup. Embeddings remain indexed by pose, and CoR-GS pseudo cameras use only
+training-camera calibrations. One seed is a pilot comparison, not an estimate of
+variation across repeated runs.
+
+Run inside WSL with the `d3ga` environment activated:
+
+```bash
+python scripts/run_aist_experiments.py --stage smoke
+python scripts/run_aist_experiments.py --stage run
+python scripts/run_aist_experiments.py --stage summary
+```
+
+The smoke stage trains the combined method for 30 steps, resumes through step
+40, then evaluates it. Depth, pruning and expansion start early in this stage;
+its scores are only a pipeline check. Smoke outputs are isolated in `smoke/`.
+The runner checks all required images, masks and depth files before training.
+If the native cage-building utility has not been built, supply an existing
+AIST cage root with `--assets-source /path/to/runtime_assets/aist`; it is copied
+into the experiment directory. Cached cage geometry is shared across methods,
+and its hash is recorded. Source assets are left untouched.
+
+Outputs are under `outputs/aist_camera_count/`, including resolved per-run
+configs, command logs, checkpoints, a manifest, `status.json`, and aggregated
+`results.csv`/`results.json`. Evaluation records per-frame/per-camera PSNR, SSIM,
+and LPIPS. LPIPS inputs are normalized from RGB `[0,1]` to `[-1,1]`; this corrects
+the legacy evaluation convention, so historical LPIPS scores are not directly
+comparable. Metrics use full images with ground-truth backgrounds composited
+to white. Improvements over the matching baseline are positive for better
+PSNR/SSIM and lower LPIPS. Training summaries record iteration time, peak
+PyTorch tensor allocation (not total GPU memory), and active Gaussian counts.
+
+Completed training/evaluation stages are skipped when rerunning an unchanged
+configuration. Changed configurations require a new `--output-root`. Options
+`--methods`, `--camera-counts`, and `--seed` support smaller or repeated runs;
+use a separate output root for each different protocol. Additional asset-free
+protocol checks are available with `python scripts/check_aist_protocol.py`.
+
 ## What to commit
 
 Commit source code, configuration, scripts, and this documentation. Do not

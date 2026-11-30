@@ -12,6 +12,7 @@ per-frame metrics and their averages to CSV/TXT files.
 
 import argparse
 import csv
+import json
 import os
 from glob import glob
 from pathlib import Path
@@ -49,6 +50,8 @@ def configure_evaluation(config):
     config.train.use_pixel_cal = False
     config.train.erode_mask = False
     config.train.close_holes = False
+    # Evaluation needs no depth priors on held-out cameras or poses.
+    config.data.depth_root = None
 
 
 def to_float(value):
@@ -80,7 +83,7 @@ def evaluate(config_path, iteration=None, output_dir=None, num_workers=None):
     # when present; otherwise it falls back to the latest checkpoint.
     dataset, assets = create_aist_dataset(config)
     logger.info(f"Evaluation dataset contains {len(dataset)} held-out frames")
-    logger.info(f"Evaluation camera: {config.train.test_camera}")
+    logger.info(f"Evaluation cameras: {dataset.eval_cameras}")
 
     body_model = Smplman(config, assets)
     batcher = Batcher(config, body_model)
@@ -89,9 +92,11 @@ def evaluate(config_path, iteration=None, output_dir=None, num_workers=None):
     trainer.eval()
     _, restored_iteration = trainer.restore(
         iteration=iteration,
-        strict=False,
+        strict=True,
         return_state=True,
     )
+    if iteration is not None and int(restored_iteration) != int(iteration):
+        raise RuntimeError(f"Requested checkpoint {iteration}, restored {restored_iteration}")
     logger.info(f"Evaluating checkpoint at iteration {restored_iteration}")
 
     if output_dir is None:
@@ -152,6 +157,7 @@ def evaluate(config_path, iteration=None, output_dir=None, num_workers=None):
                     prediction,
                     use_npc=False,
                     pkg=(config, batch_index, "test"),
+                    normalize_lpips=True,
                 )
 
                 frame_ssim = to_float(frame_ssim)
@@ -164,6 +170,8 @@ def evaluate(config_path, iteration=None, output_dir=None, num_workers=None):
 
                 rows.append({
                     "frame_index": len(rows),
+                    "frame_id": int(frame["order_frame_idx"]),
+                    "camera_id": frame["camera_id"],
                     "ssim": frame_ssim,
                     "psnr": frame_psnr,
                     "lpips": frame_lpips,
@@ -182,7 +190,7 @@ def evaluate(config_path, iteration=None, output_dir=None, num_workers=None):
     with csv_path.open("w", newline="") as csv_file:
         writer = csv.DictWriter(
             csv_file,
-            fieldnames=["frame_index", "ssim", "psnr", "lpips"],
+            fieldnames=["frame_index", "frame_id", "camera_id", "ssim", "psnr", "lpips"],
         )
         writer.writeheader()
         writer.writerows(rows)
@@ -198,6 +206,17 @@ def evaluate(config_path, iteration=None, output_dir=None, num_workers=None):
         summary_file.write(f"LPIPS: {mean_lpips:.6f}\n")
 
     logger.info("Evaluation complete")
+    summary = {"iteration": int(restored_iteration), "frames": len(rows),
+               "lpips_input": "RGB [0,1], normalized internally to [-1,1]",
+               "cameras": sorted({row["camera_id"] for row in rows}),
+               "ssim": mean_ssim, "psnr": mean_psnr, "lpips": mean_lpips}
+    summary["per_camera"] = {
+        camera: {metric: float(np.mean([row[metric] for row in rows if row["camera_id"] == camera]))
+                 for metric in ("psnr", "ssim", "lpips")}
+        for camera in summary["cameras"]
+    }
+    with (output_dir / "metrics_summary.json").open("w") as stream:
+        json.dump(summary, stream, indent=2)
     logger.info(f"Frames evaluated: {len(rows)}")
     logger.info(f"Mean SSIM:  {mean_ssim:.6f} (higher is better)")
     logger.info(f"Mean PSNR:  {mean_psnr:.6f} dB (higher is better)")
