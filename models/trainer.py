@@ -54,7 +54,7 @@ class Trainer:
             n_frames = len(frame_list)
         elif config.dataset_name == "aist":
             from datasets.aist_dataset import AISTDataset
-            n_frames = len(AISTDataset(test_camera=config.train.test_camera, **config.data))
+            n_frames = AISTDataset(test_camera=config.train.test_camera, **config.data).n_frames()
         else:
             raise RuntimeError(f"Unsupported dataset: {config.dataset_name}")
 

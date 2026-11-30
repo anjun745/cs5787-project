@@ -8,6 +8,8 @@ import os
 import random
 import cv2
 import copy
+import json
+import time
 from datasets import AttrDict
 from omegaconf import OmegaConf
 from datasets.actorshq_dataset import ActorsHQDataset
@@ -262,7 +264,9 @@ def training(train_loader, warmup_loader, config, static_assets):
     if cor_gs_enabled(config):
         cor = CoRGS(
             config.cor_gs,
-            train_loader.dataset.cameras,
+            {name: train_loader.dataset.cameras[name]
+             for name in train_loader.dataset.train_cameras}
+            if config.dataset_name == "aist" else train_loader.dataset.cameras,
             rgb_weight=config.train.rgb_weight,
             seed=config.cor_gs.get("seed", 17),
         )
@@ -283,7 +287,9 @@ def training(train_loader, warmup_loader, config, static_assets):
 
     logger.info(f"Dataset length = {len(train_loader)}")
 
-    warmup_steps = 200_000
+    warmup_steps = config.train.get("warmup_steps", 200_000)
+    started_at = time.perf_counter()
+    th.cuda.reset_peak_memory_stats()
     train_iter = iter(train_loader)
 
     warmup_iter = None
@@ -375,6 +381,18 @@ def training(train_loader, warmup_loader, config, static_assets):
     # Final model saved
     for t in trainers:
         t.save(iteration=iteration - 1, name="model.pth")
+    th.cuda.synchronize()
+    summary = {
+        "first_iteration": first_iter,
+        "last_iteration": iteration - 1,
+        "training_seconds": time.perf_counter() - started_at,
+        "peak_allocated_bytes": th.cuda.max_memory_allocated(),
+        "active_gaussians": [[g.n_active() if hasattr(g, "n_active") else None
+                              for g in t.model.garments] for t in trainers],
+    }
+    with open(os.path.join(config.train.run_dir, "training_summary.json"), "w") as stream:
+        json.dump(summary, stream, indent=2)
+    tb_writer.close()
 
 
 def prepare_output_and_logger(config):
@@ -486,7 +504,7 @@ def seed_worker(worker_id):
 
 def create_loader(config):
     generator = th.Generator()
-    generator.manual_seed(42)
+    generator.manual_seed(config.train.get("seed", 42))
     
     test_camera = config.train.test_camera
     name = config.dataset_name
@@ -529,6 +547,7 @@ def create_loader(config):
         num_workers=num_workers,
         worker_init_fn=seed_worker,
         generator=generator,
+        shuffle=config.train.get("shuffle", False),
         persistent_workers=num_workers > 0,
         pin_memory=True,
     )
@@ -562,7 +581,7 @@ if __name__ == "__main__":
     logger.info(f"Using {th.cuda.get_device_name(0)}")
 
     safe_state(True)
-    seed_everything()
+    seed_everything(config.train.get("seed", 17))
 
     train_loader, warmup_loader, static_assets = create_loader(config)
 

@@ -20,11 +20,14 @@ class AISTDataset(Dataset):
         depth_root=None,
         eval=False,
         warmup=False,
+        sample_all_cameras=False,
+        eval_cameras=None,
         **kwargs,
     ):
         self.root = Path(prepared_root)
         self.eval = eval
         self.warmup = warmup
+        self.sample_all_cameras = sample_all_cameras
         self.test_camera = test_camera
         self.depth_root = Path(depth_root) if depth_root else None
         self.internal_counter = 0
@@ -71,6 +74,9 @@ class AISTDataset(Dataset):
         self.train_cameras = train_cameras or list(self.cameras)
         if not set(self.train_cameras) <= set(self.cameras):
             raise ValueError(f"Unknown training camera in {self.train_cameras}")
+        self.eval_cameras = list(eval_cameras or [test_camera])
+        if not set(self.eval_cameras) <= set(self.cameras):
+            raise ValueError(f"Unknown evaluation camera in {self.eval_cameras}")
 
     def n_cameras(self):
         return len(self.cameras)
@@ -83,6 +89,10 @@ class AISTDataset(Dataset):
         self.frame_list = np.random.choice(self.frame_list, n, replace=False).tolist()
 
     def __len__(self):
+        if self.eval:
+            return len(self.frame_list) * len(self.eval_cameras)
+        if self.sample_all_cameras:
+            return len(self.frame_list) * len(self.train_cameras)
         return len(self.frame_list)
 
     @staticmethod
@@ -93,14 +103,21 @@ class AISTDataset(Dataset):
         return boundary, binary.astype(bool)
 
     def __getitem__(self, idx):
+        if self.eval:
+            idx, camera_index = divmod(idx, len(self.eval_cameras))
+            camera_id = self.eval_cameras[camera_index]
+        elif self.sample_all_cameras:
+            idx, camera_index = divmod(idx, len(self.train_cameras))
+            camera_id = self.train_cameras[camera_index]
+        else:
+            camera_id = np.random.choice(self.train_cameras)
         if self.warmup and not self.eval:
             if (self.internal_counter + 1) % 100 == 0:
-                self.warmup_idx = np.random.randint(len(self))
+                self.warmup_idx = np.random.randint(self.n_frames())
             idx = self.warmup_idx
         self.internal_counter += 1
 
         frame = self.frame_list[idx]
-        camera_id = self.test_camera if self.eval else np.random.choice(self.train_cameras)
         image_path = self.root / "images" / camera_id / f"{frame:06d}.jpg"
         mask_path = self.root / "masks" / camera_id / f"{frame:06d}.png"
         image_bgr = cv2.imread(str(image_path))

@@ -34,10 +34,10 @@ def dist_to_rgb(errors):
     return heat
 
 
-def compute_errors(target, fake, use_npc=False, pkg=None):
+def compute_errors(target, fake, use_npc=False, pkg=None, normalize_lpips=False):
     s = ssim(fake, target).mean().item()
     p = psnr(fake, target).mean().item()
-    l = lpips_criterion(fake, target).mean().item()
+    l = lpips_criterion(fake, target, normalize=normalize_lpips).mean().item()
 
     target = target.permute(1, 2, 0).cpu().numpy()
     fake = fake.permute(1, 2, 0).cpu().numpy()
