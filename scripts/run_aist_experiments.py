@@ -34,8 +34,18 @@ def write_json(path, value):
     temporary.replace(path)
 
 
-def make_config(method, cameras, seed, output, smoke=False, iterations=5000):
+def make_config(method, cameras, seed, output, smoke=False, iterations=5000,
+                sequence=None):
     config = OmegaConf.load(ROOT / "configs/aist_quick_combined.yml")
+    if sequence is not None:
+        camera_dir = Path(os.environ["AIST_ROOT"]) / "annotations" / "cameras"
+        mapping = dict(line.split() for line in (camera_dir / "mapping.txt").read_text().splitlines()
+                       if line.strip())
+        if sequence not in mapping:
+            raise ValueError(f"No AIST++ camera setting for sequence {sequence}")
+        config.capture_id = sequence
+        config.data.prepared_root = str(Path(os.environ["AIST_ROOT"]) / "prepared" / sequence)
+        config.data.camera_file = str(camera_dir / f"{mapping[sequence]}.json")
     config.data.train_cameras = CAMERAS[cameras]
     config.data.eval_cameras = EVAL_CAMERAS
     config.data.sample_all_cameras = True
@@ -83,17 +93,17 @@ def preflight(config):
     if set(dataset.train_cameras) & set(dataset.eval_cameras):
         raise RuntimeError("Training and evaluation cameras overlap")
     missing = []
-    # All images/masks on training and test poses are required by the matrix.
+    required_cameras = sorted(set(dataset.train_cameras) | set(dataset.eval_cameras))
     metadata = json.loads((dataset.root / "metadata.json").read_text())
     for frame in metadata["sample_indices"]:
-        for camera in sorted(set(CAMERAS[6] + EVAL_CAMERAS)):
+        for camera in required_cameras:
             for directory, extension in (("images", "jpg"), ("masks", "png")):
                 path = dataset.root / directory / camera / f"{int(frame):06d}.{extension}"
                 if not path.is_file():
                     missing.append(str(path))
     if config.data.depth_root:
         for frame in dataset.frame_list:
-            for camera in CAMERAS[6]:
+            for camera in dataset.train_cameras:
                 path = Path(config.data.depth_root) / camera / f"{frame:06d}.npy"
                 if not path.is_file():
                     missing.append(str(path))
@@ -165,6 +175,7 @@ def main():
     parser.add_argument("--camera-counts", nargs="+", type=int, choices=(3, 6), default=[3, 6])
     parser.add_argument("--seed", type=int, default=17)
     parser.add_argument("--iterations", type=int, default=5000)
+    parser.add_argument("--sequence", help="Prepared AIST++ sequence name")
     parser.add_argument("--assets-source", type=Path,
                         help="Optional existing AIST cage assets root to copy into this experiment")
     args = parser.parse_args()
@@ -183,7 +194,11 @@ def main():
     if args.stage == "summary":
         print(json.dumps(summarize(output), indent=2))
         return
-    probe = make_config("combined", 6, args.seed, output)
+    methods = ["combined"] if args.stage == "smoke" else args.methods
+    counts = [3] if args.stage == "smoke" else args.camera_counts
+    probe_method = "combined" if {"depth", "combined"}.intersection(methods) else methods[0]
+    # The smaller camera set is a subset of the larger one.
+    probe = make_config(probe_method, max(counts), args.seed, output, sequence=args.sequence)
     details = preflight(probe)
     capture = probe.capture_id
     if args.assets_source:
@@ -201,12 +216,11 @@ def main():
                 "git_commit": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
                 "protocol": "equal optimizer steps; shuffled exhaustive pose/camera pairs; no pose warmup",
                 "seed": args.seed, "iterations": args.iterations, "data": details, "runs": []}
-    methods = ["combined"] if args.stage == "smoke" else args.methods
-    counts = [3] if args.stage == "smoke" else args.camera_counts
     configs = []
     for cameras in counts:
         for method in methods:
-            config = make_config(method, cameras, args.seed, output, args.stage == "smoke", args.iterations)
+            config = make_config(method, cameras, args.seed, output, args.stage == "smoke",
+                                 args.iterations, sequence=args.sequence)
             run_dir = Path(config.train.run_dir)
             run_dir.mkdir(parents=True, exist_ok=True)
             config_path = run_dir / "experiment.yml"

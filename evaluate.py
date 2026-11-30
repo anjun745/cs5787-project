@@ -23,6 +23,7 @@ from loguru import logger
 from omegaconf import OmegaConf
 from torch.utils.data import DataLoader
 from tqdm import tqdm
+from torchvision.utils import save_image
 
 from datasets import AttrDict
 from datasets.aist_dataset import AISTDataset
@@ -61,7 +62,7 @@ def to_float(value):
     return float(value)
 
 
-def evaluate(config_path, iteration=None, output_dir=None, num_workers=None):
+def evaluate(config_path, iteration=None, output_dir=None, num_workers=None, save_images=False):
     if not th.cuda.is_available():
         raise RuntimeError("CUDA is not available. D3GA evaluation requires a CUDA device.")
 
@@ -104,6 +105,9 @@ def evaluate(config_path, iteration=None, output_dir=None, num_workers=None):
     else:
         output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
+    if save_images:
+        image_dir = output_dir / "images"
+        image_dir.mkdir(exist_ok=True)
 
     if num_workers is None:
         num_workers = int(config.train.get("num_workers", 2))
@@ -151,6 +155,11 @@ def evaluate(config_path, iteration=None, output_dir=None, num_workers=None):
                     ground_truth * alpha_gt
                     + (1.0 - alpha_gt) * white_background
                 )
+
+                if save_images:
+                    stem = f'{int(frame["order_frame_idx"]):06d}_{frame["camera_id"]}'
+                    save_image(ground_truth_composited, image_dir / f"{stem}_gt.png")
+                    save_image(prediction, image_dir / f"{stem}_pred.png")
 
                 _, frame_ssim, frame_psnr, frame_lpips = compute_errors(
                     ground_truth_composited,
@@ -245,6 +254,11 @@ def main():
         help="Optional directory for the CSV and summary files.",
     )
     parser.add_argument(
+        "--save-images",
+        action="store_true",
+        help="Save matching ground-truth and predicted PNGs for each held-out image.",
+    )
+    parser.add_argument(
         "--num-workers",
         type=int,
         default=None,
@@ -257,6 +271,7 @@ def main():
         iteration=args.iteration,
         output_dir=args.output_dir,
         num_workers=args.num_workers,
+        save_images=args.save_images,
     )
 
 
